@@ -249,12 +249,12 @@ class TestSchemaAdminApi:
 @pytest.mark.parametrize(
     "permission,valid",
     [
-        (Permissions.NONE, False),
+        (Permissions.NONE, True),
         (Permissions.SPONSOR, True),
-        (Permissions.SUPER_ADMIN, False),
+        (Permissions.ADMIN, True),
     ],
 )
-def test_schema_endpoints_deny_insufficient_or_invalid_tokens(
+def test_schema_endpoints_deny_insufficient_tokens(
     endpoint: str, permission: Permissions, valid: bool
 ) -> None:
     with patch("cyberham.apis.auth.token_status", return_value=(permission, valid)):
@@ -263,8 +263,25 @@ def test_schema_endpoints_deny_insufficient_or_invalid_tokens(
 
 
 @pytest.mark.parametrize("endpoint", ["/schema", "/schema/sql", "/database/export"])
+@pytest.mark.parametrize(
+    "permission,valid",
+    [
+        (Permissions.NONE, False),
+        (Permissions.SPONSOR, False),
+        (Permissions.SUPER_ADMIN, False),
+    ],
+)
+def test_schema_endpoints_deny_invalid_tokens(
+    endpoint: str, permission: Permissions, valid: bool
+) -> None:
+    with patch("cyberham.apis.auth.token_status", return_value=(permission, valid)):
+        response = client.get(endpoint, headers=_headers())
+    assert response.status_code == 401
+
+
+@pytest.mark.parametrize("endpoint", ["/schema", "/schema/sql", "/database/export"])
 def test_schema_endpoints_require_authentication(endpoint: str) -> None:
-    assert client.get(endpoint).status_code == 403
+    assert client.get(endpoint).status_code == 401
 
 
 @pytest.mark.parametrize("endpoint", ["/schema", "/schema/sql", "/database/export"])
@@ -421,9 +438,11 @@ def test_export_cleans_up_after_range_requests(
             snapshot.unlink(missing_ok=True)
 
 
-@pytest.mark.parametrize("failure", [OSError, asyncio.CancelledError])
+@pytest.mark.parametrize(
+    "failure, propagates", [(OSError, True), (asyncio.CancelledError, False)]
+)
 def test_export_cleans_up_when_sending_fails_or_is_cancelled(
-    tmp_path: Path, failure: type[BaseException]
+    tmp_path: Path, failure: type[BaseException], propagates: bool
 ) -> None:
     db_path = tmp_path / "source.db"
     _make_database(db_path)
@@ -432,20 +451,38 @@ def test_export_cleans_up_when_sending_fails_or_is_cancelled(
     snapshot = Path(response.path)
     assert snapshot.exists()
 
+    send_attempt = False
+
     async def send(message: Message) -> None:
+        nonlocal send_attempt
         if message["type"] == "http.response.body":
+            send_attempt = True
             raise failure()
 
     async def receive() -> Message:
+        await asyncio.Event().wait()
         return {"type": "http.disconnect"}
 
     try:
-        with pytest.raises(failure):
+        if propagates:
+            with pytest.raises(failure):
+                asyncio.run(
+                    response(
+                        {"type": "http", "method": "GET", "headers": []},
+                        receive,
+                        send,
+                    )
+                )
+        else:
             asyncio.run(
                 response(
-                    {"type": "http", "method": "GET", "headers": []}, receive, send
+                    {"type": "http", "method": "GET", "headers": []},
+                    receive,
+                    send,
                 )
             )
+
+        assert send_attempt
         assert not snapshot.exists()
         assert db_path.exists()
     finally:
