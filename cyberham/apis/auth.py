@@ -37,13 +37,13 @@ async def get_permission_level(
     credentials: HTTPAuthorizationCredentials = Depends(security),
 ) -> Permissions:
     if credentials.scheme != "Bearer":
-        raise HTTPException(status_code=403, detail="Invalid auth scheme")
+        raise HTTPException(status_code=401, detail="Invalid auth scheme")
 
     token = credentials.credentials
     permission, valid = token_status(token)
     if not valid:
         log_access("INVALID_KEY", token, request, success=False)
-        raise HTTPException(status_code=403, detail="Invalid or revoked token")
+        raise HTTPException(status_code=401, detail="Invalid or revoked token")
 
     return permission
 
